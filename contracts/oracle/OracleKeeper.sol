@@ -1,104 +1,129 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.28;
+pragma solidity ^0.8.30;
 
-import {AutomationCompatibleInterface} from "@chainlink/contracts/src/v0.8/automation/interfaces/AutomationCompatibleInterface.sol";
-import {OwnerIsCreator} from "@chainlink/contracts/src/v0.8/shared/access/OwnerIsCreator.sol";
-
-interface ITwapOracle {
-  function update() external;
-  function updateReady() external view returns (bool);
-}
+import {ITwapOracle} from "./ITwapOracle.sol";
 
 /**
  * @title OracleKeeper
- * @notice Chainlink Automation-compatible upkeep contract that periodically triggers
- *         a TwapOracle update.
+ * @notice Permissioned driver for TwapOracle.update() with a minimum interval gate.
  *
  *  Workflow
  *  ────────
  *  1. Deploy, pointing at an already-deployed TwapOracle.
- *  2. Register this contract as a Chainlink upkeep.
- *  3. Call setForwarderAddress() with the forwarder address Chainlink assigns to
- *     this upkeep — only that address may call performUpkeep().
- *  4. Chainlink nodes call checkUpkeep() off-chain; when it returns true (the oracle
- *     is ready for an update), they call performUpkeep() on-chain, which forwards the
- *     call to TwapOracle.update().
+ *  2. Developer whitelists caller address(es) via setForwarder(addr, true)
+ *     (EOA bot, multisig, or a future CRE receiver contract).
+ *  3. An allowed forwarder calls updateOracle(), which enforces MIN_INTERVAL
+ *     then forwards to TwapOracle.update(). TwapOracle.PERIOD remains independent.
+ *
+ *  A Chainlink CRE IReceiver can be deployed separately later and whitelisted
+ *  here as a forwarder when CRE is ready.
  */
-contract OracleKeeper is AutomationCompatibleInterface, OwnerIsCreator {
-  // ─── State ──────────────────────────────────────────────────────────────────
+contract OracleKeeper {
+    // ─── Constants ──────────────────────────────────────────────────────────────
 
-  /// @notice Target TWAP oracle whose update() this keeper drives.
-  ITwapOracle public immutable oracle;
+    /// @notice Minimum wall-clock gap between successful updates.
+    uint256 public constant MIN_INTERVAL = 1 days;
 
-  /// @notice Chainlink forwarder address for this upkeep registration.
-  ///         Only this address may call performUpkeep().
-  address public forwarderAddress;
+    // ─── State ──────────────────────────────────────────────────────────────────
 
-  /// @notice Block timestamp of the last successful performUpkeep() call.
-  uint256 public lastTimeStamp;
+    /// @notice Target TWAP oracle whose update() this keeper drives.
+    ITwapOracle public immutable oracle;
 
-  // ─── Events ─────────────────────────────────────────────────────────────────
+    /// @notice Address authorised to manage forwarder whitelist.
+    address public developer;
 
-  event ForwarderSet(address indexed forwarder);
-  event UpkeepPerformed(uint256 timestamp);
+    /// @notice Addresses authorised to call updateOracle().
+    mapping(address => bool) public allowedForwarders;
 
-  // ─── Errors ─────────────────────────────────────────────────────────────────
+    /// @notice Block timestamp of the last successful updateOracle() call.
+    /// @dev    Zero until the first successful update (first call is not gated).
+    uint256 public lastTimeStamp;
 
-  error ZeroAddress();
-  error NotForwarder();
+    // ─── Events ─────────────────────────────────────────────────────────────────
 
-  // ─── Constructor ────────────────────────────────────────────────────────────
+    event ForwarderUpdated(address indexed forwarder, bool allowed);
+    event OracleUpdated(uint256 timestamp);
+    event DeveloperUpdated(address indexed previousDeveloper, address indexed newDeveloper);
 
-  /**
-   * @param _oracle  Address of the deployed TwapOracle contract.
-   */
-  constructor(address _oracle) {
-    if (_oracle == address(0)) revert ZeroAddress();
-    oracle = ITwapOracle(_oracle);
-    lastTimeStamp = block.timestamp;
-  }
+    // ─── Errors ─────────────────────────────────────────────────────────────────
 
-  // ─── Chainlink Automation ───────────────────────────────────────────────────
+    error ZeroAddress();
+    error NotForwarder();
+    error NotDeveloper();
+    error UpdateTooSoon(uint256 elapsed, uint256 required);
 
-  /**
-   * @notice Called off-chain by Chainlink nodes to check whether upkeep is needed.
-   * @return upkeepNeeded  True when the oracle's PERIOD has elapsed and update() can be called.
-   */
-  function checkUpkeep(
-    bytes calldata
-  )
-    external
-    view
-    override
-    returns (bool upkeepNeeded, bytes memory performData)
-  {
-    upkeepNeeded = oracle.updateReady();
-    performData = bytes("");
-  }
+    // ─── Modifiers ──────────────────────────────────────────────────────────────
 
-  /**
-   * @notice Called by the Chainlink forwarder to push a TWAP snapshot.
-   * @dev    Reverts if called by any address other than the registered forwarder.
-   *         The oracle's own PERIOD guard is the authoritative time check; this
-   *         function does not duplicate it.
-   */
-  function performUpkeep(bytes calldata) external override {
-    if (msg.sender != forwarderAddress) revert NotForwarder();
-    oracle.update();
-    lastTimeStamp = block.timestamp;
-    emit UpkeepPerformed(block.timestamp);
-  }
+    modifier onlyDeveloper() {
+        if (msg.sender != developer) revert NotDeveloper();
+        _;
+    }
 
-  // ─── Admin ──────────────────────────────────────────────────────────────────
+    // ─── Constructor ────────────────────────────────────────────────────────────
 
-  /**
-   * @notice Sets the Chainlink forwarder address that is authorised to call performUpkeep().
-   * @dev    Obtain this address from the Chainlink Automation UI after registering the upkeep.
-   * @param  _forwarder  Forwarder address assigned by Chainlink to this upkeep.
-   */
-  function setForwarderAddress(address _forwarder) external onlyOwner {
-    if (_forwarder == address(0)) revert ZeroAddress();
-    forwarderAddress = _forwarder;
-    emit ForwarderSet(_forwarder);
-  }
+    /**
+     * @param _oracle      Address of the deployed TwapOracle contract.
+     * @param _developer   Address authorised to manage forwarders.
+     */
+    constructor(address _oracle, address _developer) {
+        if (_oracle == address(0) || _developer == address(0)) revert ZeroAddress();
+        oracle = ITwapOracle(_oracle);
+        developer = _developer;
+    }
+
+    // ─── Update ─────────────────────────────────────────────────────────────────
+
+    /**
+     * @notice Pushes a TWAP oracle update. Only whitelisted forwarders may call.
+     * @dev    Enforces MIN_INTERVAL before calling oracle.update().
+     */
+    function updateOracle() external {
+        if (!allowedForwarders[msg.sender]) revert NotForwarder();
+
+        if (lastTimeStamp != 0) {
+            uint256 elapsed = block.timestamp - lastTimeStamp;
+            if (elapsed < MIN_INTERVAL) revert UpdateTooSoon(elapsed, MIN_INTERVAL);
+        }
+
+        oracle.update();
+        lastTimeStamp = block.timestamp;
+        emit OracleUpdated(block.timestamp);
+    }
+
+    // ─── Views ──────────────────────────────────────────────────────────────────
+
+    /**
+     * @notice True when a forwarder may successfully call updateOracle() right now.
+     * @dev    Combines the keeper MIN_INTERVAL gate with the oracle's own readiness.
+     */
+    function canUpdate() external view returns (bool) {
+        if (lastTimeStamp != 0 && block.timestamp - lastTimeStamp < MIN_INTERVAL) {
+            return false;
+        }
+        return oracle.updateReady();
+    }
+
+    // ─── Admin ──────────────────────────────────────────────────────────────────
+
+    /**
+     * @notice Adds or removes an address authorised to call updateOracle().
+     * @param  forwarder  Caller to update (EOA, bot, or future CRE receiver).
+     * @param  allowed    True to whitelist, false to revoke.
+     */
+    function setForwarder(address forwarder, bool allowed) external onlyDeveloper {
+        if (forwarder == address(0)) revert ZeroAddress();
+        allowedForwarders[forwarder] = allowed;
+        emit ForwarderUpdated(forwarder, allowed);
+    }
+
+    /**
+     * @notice Transfers developer role to a new address.
+     * @param  newDeveloper  Address to receive developer privileges.
+     */
+    function setDeveloper(address newDeveloper) external onlyDeveloper {
+        if (newDeveloper == address(0)) revert ZeroAddress();
+        address previous = developer;
+        developer = newDeveloper;
+        emit DeveloperUpdated(previous, newDeveloper);
+    }
 }
