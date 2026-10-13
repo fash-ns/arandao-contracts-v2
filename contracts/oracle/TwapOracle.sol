@@ -22,9 +22,10 @@ interface IERC20Decimals {
  * Deploy with a live Uniswap V2 pair. The constructor snapshots cumulative prices
  * and seeds the average with the current spot so `getPrice()` is usable immediately.
  *
- * Anyone may call `update()` after `MIN_INTERVAL` (6 days). If updates are skipped
- * (e.g. for 2 weeks), `getPrice()` still returns the last committed TWAP — age alone
- * never zeroes or disables the feed.
+ * First `update()` is allowed after `INITIAL_INTERVAL` (6 days) from deploy; every
+ * later `update()` requires `MIN_INTERVAL` (7 days) from the previous one. If updates
+ * are skipped, `getPrice()` still returns the last committed TWAP — age alone never
+ * zeroes or disables the feed.
  *
  * `getPrice()` returns TWAP in quoteToken base units for one full token, scaled by
  * 2/3 (÷ 1.5). Example: raw 390e6 → 260e6. It never returns zero (reverts instead).
@@ -35,8 +36,11 @@ interface IERC20Decimals {
 contract TwapOracle {
     // ─── Constants ──────────────────────────────────────────────────────────────
 
-    /// @notice Minimum seconds between successive permissionless `update()` calls.
-    uint256 public constant MIN_INTERVAL = 6 days;
+    /// @notice Minimum seconds before the first permissionless `update()` after deploy.
+    uint256 public constant INITIAL_INTERVAL = 6 days;
+
+    /// @notice Minimum seconds between successive `update()` calls after the first.
+    uint256 public constant MIN_INTERVAL = 7 days;
 
     /// @dev `getPrice` returns rawTwap * PRICE_NUMERATOR / PRICE_DENOMINATOR (÷ 1.5).
     uint256 private constant PRICE_NUMERATOR = 2;
@@ -66,6 +70,9 @@ contract TwapOracle {
 
     /// @notice `block.timestamp` (uint32) of the last successful seed/`update()`.
     uint32 public lastUpdatedAt;
+
+    /// @notice True after the first successful permissionless `update()` (not the seed).
+    bool public hasUpdated;
 
     /// @notice Last committed TWAP as UQ112x112 (quote per token).
     /// @dev Decode via × 10^tokenDecimals >> 112 for quoteToken base units.
@@ -149,9 +156,10 @@ contract TwapOracle {
     // ─── TWAP update ────────────────────────────────────────────────────────────
 
     /**
-     * @notice Commit a new TWAP window. Permissionless; requires `MIN_INTERVAL` elapsed.
-     * @dev Reverts with `ZeroPrice` if the new average would decode to zero after ÷1.5.
-     *      Skipping updates does not clear the previous non-zero price.
+     * @notice Commit a new TWAP window. Permissionless.
+     * @dev First call needs `INITIAL_INTERVAL` from deploy; later calls need `MIN_INTERVAL`
+     *      from the previous update. Reverts with `ZeroPrice` if the new average would
+     *      decode to zero after ÷1.5. Skipping updates does not clear the last price.
      */
     function update() external {
         (uint256 price0Cumulative, uint256 price1Cumulative, uint32 blockTimestamp) = _currentCumulativePrices();
@@ -162,7 +170,8 @@ contract TwapOracle {
             timeElapsed32 = blockTimestamp - lastUpdatedAt;
         }
         uint256 timeElapsed = uint256(timeElapsed32);
-        if (timeElapsed < MIN_INTERVAL) revert PeriodNotElapsed(timeElapsed, MIN_INTERVAL);
+        uint256 required = _requiredInterval();
+        if (timeElapsed < required) revert PeriodNotElapsed(timeElapsed, required);
 
         uint256 deltaX112;
         unchecked {
@@ -182,6 +191,7 @@ contract TwapOracle {
         _price0CumulativeLast = price0Cumulative;
         _price1CumulativeLast = price1Cumulative;
         lastUpdatedAt = blockTimestamp;
+        hasUpdated = true;
 
         emit PriceUpdated(blockTimestamp, priceAverageX112);
     }
@@ -207,7 +217,7 @@ contract TwapOracle {
         unchecked {
             elapsed = blockTimestamp - lastUpdatedAt;
         }
-        return uint256(elapsed) >= MIN_INTERVAL;
+        return uint256(elapsed) >= _requiredInterval();
     }
 
     /// @notice Seconds until `update()` is allowed; 0 if it is already allowed.
@@ -218,10 +228,16 @@ contract TwapOracle {
             elapsed = blockTimestamp - lastUpdatedAt;
         }
         uint256 elapsedU = uint256(elapsed);
-        return elapsedU >= MIN_INTERVAL ? 0 : MIN_INTERVAL - elapsedU;
+        uint256 required = _requiredInterval();
+        return elapsedU >= required ? 0 : required - elapsedU;
     }
 
     // ─── Internal ───────────────────────────────────────────────────────────────
+
+    /// @dev 6 days until the first update; 7 days thereafter.
+    function _requiredInterval() internal view returns (uint256) {
+        return hasUpdated ? MIN_INTERVAL : INITIAL_INTERVAL;
+    }
 
     /**
      * @dev Decode UQ112x112 average → quoteToken units for 1 full token, then ×2/3.
