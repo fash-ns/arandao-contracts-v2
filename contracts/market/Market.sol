@@ -8,18 +8,22 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {ICreateOrder} from "./ICreateOrder.sol";
 import {IPriceFeed} from "./IPriceFeed.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 contract DMarketV2 is ReentrancyGuard {
   using SafeERC20 for IERC20;
 
-  address public marketTokenAddress;
-  address public purchaseTokenAddress;
-  address public arcAddress;
-  address public coreAddress;
-  address public irtUsdtpriceFeedAddress;
+  address public immutable marketTokenAddress;
+  address public immutable purchaseTokenAddress;
+  address public immutable arcAddress;
+  address public immutable coreAddress;
+  address public immutable irtUsdtpriceFeedAddress;
   uint256 private constant lockArcAmount = 1 ether;
   mapping(uint256 => MarketLib.Product) public products;
   mapping(address => uint256) public sellerLockedArcTime;
+  /// @dev IRT price cached for the current purchase so the oracle is read at most once.
+  ///      Cleared at the end of purchaseProduct.
+  uint256 private transient _irtPriceCache;
 
   constructor(
     address _marketTokenAddress,
@@ -144,25 +148,38 @@ contract DMarketV2 is ReentrancyGuard {
     return parentAddress;
   }
 
-  function _irtToUsdt(uint256 irtPrice) internal view returns (uint256) {
-    uint256 usdtPrice = IPriceFeed(irtUsdtpriceFeedAddress).getPrice();
-    if (usdtPrice == 0) revert MarketLib.MarketInvalidIrtUsdtRatio();
-    return (irtPrice * usdtPrice) / 1e12; // price / 1e18 * 1e6
+  /// @dev USDT per 1 Toman (1e18-scaled), read from the oracle once per purchase.
+  ///      Only called for IRT items, so a stale/missing oracle price never blocks USDT purchases.
+  function _getIrtPrice() internal returns (uint256 price) {
+    price = _irtPriceCache;
+    if (price == 0) {
+      // The oracle never returns 0 (it reverts on missing/stale price), so 0 means "not cached"
+      price = IPriceFeed(irtUsdtpriceFeedAddress).getPrice();
+      _irtPriceCache = price;
+    }
   }
 
-  /// @dev Converts product values to USDT. USDT-priced values are returned as-is;
-  ///      IRT-priced values are divided by the current IRT/USDT ratio from the price feed.
-  ///      Since sv >= bv / 100 holds for the raw values, it also holds after flooring division,
-  ///      so getSellerShare cannot underflow on converted values.
+  /// @dev Converts product values to USDT (6 decimals). USDT-priced values are returned as-is.
+  ///      IRT-priced values are whole Toman: usdt = ceil(toman * price / 1e12)
+  ///      (price is USDT per Toman, 1e18-scaled).
+  ///      Rounding up: the oracle price itself is rounded down, so flooring here would make a
+  ///      product worth exactly X USDT convert to slightly less than X (e.g. below Core's minBv).
+  ///      getSellerShare cannot underflow: createProduct enforces sv * 100 >= bv, so
+  ///      ceil(bv * p) <= ceil(100 * sv * p) <= 100 * ceil(sv * p), i.e. bv' / 100 <= sv'.
   function _toUsdt(
     uint256 bv,
     uint256 sv,
     uint256 dsv,
     MarketLib.ProductPriceType priceType
-  ) internal view returns (uint256, uint256, uint256) {
+  ) internal returns (uint256, uint256, uint256) {
     if (priceType == MarketLib.ProductPriceType.USDT) return (bv, sv, dsv);
 
-    return (_irtToUsdt(bv), _irtToUsdt(sv), _irtToUsdt(dsv));
+    uint256 price = _getIrtPrice();
+    return (
+      Math.mulDiv(bv, price, 1e12, Math.Rounding.Ceil),
+      Math.mulDiv(sv, price, 1e12, Math.Rounding.Ceil),
+      Math.mulDiv(dsv, price, 1e12, Math.Rounding.Ceil)
+    );
   }
 
   /// @dev Validates one cart item, pays the seller and delivers the product token.
@@ -249,7 +266,15 @@ contract DMarketV2 is ReentrancyGuard {
       bv: product.bv * quantity
     });
 
-    emit MarketLib.ProductPurchased(msg.sender, tokenId, quantity);
+    emit MarketLib.ProductPurchased(
+      msg.sender,
+      tokenId,
+      quantity,
+      product.bv,
+      product.sv,
+      product.dsv,
+      requiredBalance
+    );
   }
 
   /// @dev Pays dsv to the effective parent, pulls Core's share into Market and approves Core.
@@ -294,6 +319,8 @@ contract DMarketV2 is ReentrancyGuard {
     purchaseTokenContract.forceApprove(coreAddress, totalCoreTransferAmount);
   }
 
+  /// @dev Price protection for IRT products comes from the buyer's ERC20 allowance:
+  ///      the app approves exactly the quoted total, so a higher oracle price makes the pull revert.
   function purchaseProduct(
     MarketLib.PurchaseProduct[] memory purchaseProducts,
     address parentAddress,
@@ -322,6 +349,7 @@ contract DMarketV2 is ReentrancyGuard {
       totalCoreTransferAmount += coreAmount;
       totalDsvAmount += dsvAmount;
     }
+    _irtPriceCache = 0;
 
     // Resolve before createOrder: createOrder registers unregistered buyers
     address effectiveParent = _resolveParent(msg.sender, parentAddress);

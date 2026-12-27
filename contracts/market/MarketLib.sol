@@ -39,10 +39,16 @@ library MarketLib {
 
   event SellerWithdrawnArc(address indexed sellerAddress, uint256 amount);
 
+  /// @dev bv, sv, dsv are per-unit USDT values actually charged (IRT products converted
+  ///      at the purchase-time price); totalPaid = payable price * quantity.
   event ProductPurchased(
     address indexed buyer,
     uint256 indexed productId,
-    uint256 quantity
+    uint256 quantity,
+    uint256 bv,
+    uint256 sv,
+    uint256 dsv,
+    uint256 totalPaid
   );
 
   event DirectSellValuePaid(
@@ -75,7 +81,6 @@ library MarketLib {
   error MarketDsvRecipientNotFound(address buyer);
   error MarketInvalidQuantity();
   error MarketInvalidBv();
-  error MarketInvalidIrtUsdtRatio();
   error MarketUnsupportedPurchaseToken(uint256 expected, uint256 received);
 
   function calculatePayablePriceOfProduct(

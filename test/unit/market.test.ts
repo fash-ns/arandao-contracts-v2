@@ -1047,7 +1047,7 @@ describe("Market and MarketToken", () => {
         signers[0].address,
         1_000_000n * 1_000_000n,
       ]);
-      const token2 = await ethers.deployContract("DNMMintedProduct");
+      const token2 = await ethers.deployContract("DNMMintedProductV2");
       const market2 = await ethers.deployContract("DMarketV2", [
         await token2.getAddress(),
         await feeToken.getAddress(),
@@ -1090,9 +1090,9 @@ describe("Market and MarketToken", () => {
     const SV_T = 50n * TOMAN_PER_USDT;
     const DSV_T = 10n * TOMAN_PER_USDT;
 
-    // Mirrors Market._irtToUsdt
+    // Mirrors Market._toUsdt: ceil(toman * price / 1e12)
     const toUsdt = (toman: bigint, price = PRICE) =>
-      (toman * price) / 1_000_000_000_000n;
+      (toman * price + 999_999_999_999n) / 1_000_000_000_000n;
     const unitPrice = (bv: bigint, sv: bigint, dsv: bigint) =>
       (bv * 101n) / 100n + sv + dsv;
     const irtUnitPrice = (price = PRICE) =>
@@ -1176,8 +1176,10 @@ describe("Market and MarketToken", () => {
       const bvU = toUsdt(BV_T);
       const svU = toUsdt(SV_T);
       const dsvU = toUsdt(DSV_T);
-      // sanity: about 100 / 50 / 10 USDT, off by at most rounding
-      expect(BV - bvU).to.be.lessThanOrEqual(1n);
+      // rounding up: exactly 100 / 50 / 10 USDT despite the oracle price being rounded down
+      expect(bvU).to.equal(BV);
+      expect(svU).to.equal(SV);
+      expect(dsvU).to.equal(10n * 1_000_000n);
 
       await fund(signers[2], irtUnitPrice() * qty);
       const sellerBefore = await usdt.balanceOf(signers[1].address);
@@ -1404,6 +1406,129 @@ describe("Market and MarketToken", () => {
           0,
         );
       expect(await usdt.balanceOf(signers[2].address)).to.equal(0);
+    });
+
+    it("ProductPurchased emits per-unit USDT values and total paid", async () => {
+      const { market } = contracts;
+      await setupSeller();
+      await registerRoot();
+      await setPrice(PRICE);
+      await mockCreateProductWithPrice(market, signers[1], BV_T, SV_T, DSV_T, IRT);
+
+      const qty = 2n;
+      await fund(signers[2], irtUnitPrice() * qty);
+      await expect(
+        market
+          .connect(signers[2])
+          .purchaseProduct(
+            [{ productId: 2, quantity: qty }],
+            signers[0].address,
+            0,
+          ),
+      )
+        .to.emit(market, "ProductPurchased")
+        .withArgs(
+          signers[2].address,
+          2,
+          qty,
+          toUsdt(BV_T),
+          toUsdt(SV_T),
+          toUsdt(DSV_T),
+          irtUnitPrice() * qty,
+        );
+
+      // USDT product: values emitted unchanged
+      await contracts.usdt.approve(await market.getAddress(), unitPrice(BV, SV, 0n));
+      await expect(
+        market.purchaseProduct(
+          [{ productId: 1, quantity: 1 }],
+          zeroAddress,
+          0,
+        ),
+      )
+        .to.emit(market, "ProductPurchased")
+        .withArgs(signers[0].address, 1, 1, BV, SV, 0, unitPrice(BV, SV, 0n));
+    });
+
+    it("Exact allowance protects the buyer from an oracle price increase", async () => {
+      const { market, usdt, irtPriceFeed, marketAddress } = contracts;
+      await setupSeller();
+      await registerRoot();
+      await setPrice(PRICE);
+      await mockCreateProductWithPrice(market, signers[1], BV_T, SV_T, 0n, IRT);
+
+      // app approves exactly the quoted total; buyer holds more than that
+      const quoted = unitPrice(toUsdt(BV_T), toUsdt(SV_T), 0n);
+      await usdt.transfer(signers[2].address, quoted * 2n);
+      await usdt.connect(signers[2]).approve(marketAddress, quoted);
+
+      // owner corrects the price upward before the buyer's tx lands
+      await irtPriceFeed.correctPrice(PRICE + PRICE / 10n);
+
+      await expect(
+        market
+          .connect(signers[2])
+          .purchaseProduct([{ productId: 2, quantity: 1 }], signers[0].address, 0),
+      ).to.be.revertedWithCustomError(usdt, "ERC20InsufficientAllowance");
+      expect(await usdt.balanceOf(signers[2].address)).to.equal(quoted * 2n);
+    });
+
+    it("New buyer can buy a single IRT product worth exactly Core's min BV", async () => {
+      const { market, core, usdt } = contracts;
+      await setupSeller();
+      await registerRoot();
+      await setPrice(PRICE);
+      // 100 USDT in Toman; with floor rounding this was 99.999999 USDT < minBv
+      await mockCreateProductWithPrice(market, signers[1], BV_T, SV_T, 0n, IRT);
+
+      const total = unitPrice(BV, SV, 0n);
+      await fund(signers[2], total);
+      await expect(
+        market
+          .connect(signers[2])
+          .purchaseProduct(
+            [{ productId: 2, quantity: 1 }],
+            signers[0].address,
+            0,
+          ),
+      ).to.emit(core, "OrderCreated");
+      expect(await usdt.balanceOf(signers[2].address)).to.equal(0);
+    });
+
+    it("Rounding up never underflows the seller share (sv exactly 1% of bv, odd values)", async () => {
+      const { market, usdt } = contracts;
+      await setupSeller();
+      await registerRoot();
+      await setPrice(PRICE);
+      // bv not a round number, sv the minimum allowed (sv * 100 >= bv)
+      const bvT = BV_T + 99n;
+      const svT = (bvT + 99n) / 100n;
+      await mockCreateProductWithPrice(market, signers[1], bvT, svT, 0n, IRT);
+
+      const bvU = toUsdt(bvT);
+      const svU = toUsdt(svT);
+      expect(svU).to.be.greaterThanOrEqual(bvU / 100n);
+      const qty = 2n;
+      const total = unitPrice(bvU, svU, 0n) * qty;
+      await fund(signers[2], total);
+      await market
+        .connect(signers[2])
+        .purchaseProduct(
+          [{ productId: 2, quantity: qty }],
+          signers[0].address,
+          0,
+        );
+      expect(await usdt.balanceOf(signers[2].address)).to.equal(0);
+    });
+
+    it("Market addresses are immutable and exposed", async () => {
+      const { market, marketTokenAddress, usdtAddress, arcAddress, coreAddress, irtPriceFeedAddress } =
+        contracts;
+      expect(await market.marketTokenAddress()).to.equal(marketTokenAddress);
+      expect(await market.purchaseTokenAddress()).to.equal(usdtAddress);
+      expect(await market.arcAddress()).to.equal(arcAddress);
+      expect(await market.coreAddress()).to.equal(coreAddress);
+      expect(await market.irtUsdtpriceFeedAddress()).to.equal(irtPriceFeedAddress);
     });
   });
 });

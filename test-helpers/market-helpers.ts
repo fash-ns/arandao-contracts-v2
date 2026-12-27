@@ -7,7 +7,7 @@ import {
   AssetRightsCoin,
   DMarketV2,
   DNMCore,
-  DNMMintedProduct,
+  DNMMintedProductV2,
 } from "../types/ethers-contracts/index.js";
 import { zeroAddress } from "viem";
 
@@ -47,7 +47,7 @@ export function createMarketTestHelpers(
     ]);
     const yieldPoolAddress = await yieldPool.getAddress();
 
-    const marketToken = await ethers.deployContract("DNMMintedProduct");
+    const marketToken = await ethers.deployContract("DNMMintedProductV2");
     const marketTokenAddress = await marketToken.getAddress();
 
     const irtPriceFeed = await ethers.deployContract("TomanPriceOracle", [
@@ -175,7 +175,7 @@ export function createMarketTestHelpers(
 
   const mockCreateProduct = async (
     market: DMarketV2,
-    marketToken: DNMMintedProduct,
+    marketToken: DNMMintedProductV2,
     seller: HardhatEthersSigner,
   ) => {
     const marketAddress = await market.getAddress();
