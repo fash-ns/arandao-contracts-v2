@@ -158,8 +158,12 @@ contract FastValue is FastValueLib {
     onlyCoreContract
     returns (uint256 fvEntranceMonth, uint8 fvEntranceShare, uint256 minBvForFv)
   {
+    uint256 coreMonthNo = ICore(coreContractAddress).getCurrentMonthNo();
     if (
-      !user.migrated && user.fvEntranceMonth == 0 && user.fvEntranceShare == 0
+      !user.migrated &&
+      user.fvEntranceMonth == 0 &&
+      user.fvEntranceShare == 0 &&
+      month >= coreMonthNo
     ) {
       if (user.createdAt + 30 days > orderDate) {
         submitUserForFastValue(userId, month, 2);
@@ -204,6 +208,14 @@ contract FastValue is FastValueLib {
         }
         uint8 lastMonthIndex = 10 + user.fvEntranceShare; // 11 for one share and 12 for two shares.
         for (uint8 i = 1; i < lastMonthIndex; i++) {
+          if (user.fvEntranceShare == 1) {
+            requiredBvForFastValue += ((user.minBvForFv * (12 ** (i + 1))) /
+              (10 ** (i + 1)));
+          } else {
+            requiredBvForFastValue += ((user.minBvForFv * (12 ** i)) /
+              (10 ** i));
+          }
+
           // In order to prevent user to be added to fast value for a past month.
           if (user.fvEntranceMonth + i < month) {
             continue;
@@ -214,13 +226,6 @@ contract FastValue is FastValueLib {
             break;
           }
 
-          if (user.fvEntranceShare == 1) {
-            requiredBvForFastValue += ((user.minBvForFv * (12 ** (i + 1))) /
-              (10 ** (i + 1)));
-          } else {
-            requiredBvForFastValue += ((user.minBvForFv * (12 ** i)) /
-              (10 ** i));
-          }
           if (user.bv < requiredBvForFastValue) {
             break;
           }

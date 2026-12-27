@@ -1,0 +1,50 @@
+{
+  "_format": "hh3-sol-build-info-1",
+  "id": "solc-0_8_28-9b5a3f0b7f948f719d0070d4de305919b83365a9",
+  "solcVersion": "0.8.28",
+  "solcLongVersion": "0.8.28+commit.7893614a",
+  "compilerType": "solc",
+  "toolVersions": {
+    "hardhat": "3.7.0"
+  },
+  "userSourceNameMap": {
+    "contracts/oracle/OracleKeeper.sol": "project/contracts/oracle/OracleKeeper.sol"
+  },
+  "input": {
+    "language": "Solidity",
+    "settings": {
+      "evmVersion": "cancun",
+      "optimizer": {
+        "enabled": true,
+        "runs": 200
+      },
+      "outputSelection": {
+        "*": {
+          "": ["ast"],
+          "*": [
+            "abi",
+            "evm.bytecode.linkReferences",
+            "evm.bytecode.object",
+            "evm.bytecode.opcodes",
+            "evm.bytecode.sourceMap",
+            "evm.deployedBytecode.immutableReferences",
+            "evm.deployedBytecode.linkReferences",
+            "evm.deployedBytecode.object",
+            "evm.deployedBytecode.opcodes",
+            "evm.deployedBytecode.sourceMap",
+            "evm.methodIdentifiers"
+          ]
+        }
+      },
+      "remappings": []
+    },
+    "sources": {
+      "project/contracts/oracle/ITwapOracle.sol": {
+        "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.28;\n\n/// @title ITwapOracle\n/// @notice Interface for the TWAP oracle price feed and keeper-driven updates.\n/// @dev    Implemented by TwapOracle.  Returns FIXED_PRICE during Phase 1 (before\n///         activateTwap is called) and the live Uniswap V2 TWAP price during Phase 2.\n///         Callers should treat the returned value as quoteToken base units per one\n///         full token — e.g. 300_000_000 means 300 USDT when quoteToken has 6 decimals.\ninterface ITwapOracle {\n    /// @notice Returns the current price of one full token in quoteToken base units.\n    /// @return price  Phase-1: the fixed seed price.  Phase-2: the TWAP price derived\n    ///                from the Uniswap V2 pool.  Never returns zero.\n    function getPrice() external view returns (uint256 price);\n\n    /// @notice Advances the TWAP snapshot. Only callable by the configured keeper.\n    function update() external;\n\n    /// @notice Returns true when PERIOD has elapsed and update() may be called.\n    function updateReady() external view returns (bool);\n}"
+      },
+      "project/contracts/oracle/OracleKeeper.sol": {
+        "content": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.28;\n\nimport {ITwapOracle} from \"./ITwapOracle.sol\";\n\n/**\n * @title OracleKeeper\n * @notice Permissioned driver for TwapOracle.update() with a minimum interval gate.\n *\n *  Workflow\n *  ────────\n *  1. Deploy, pointing at an already-deployed TwapOracle.\n *  2. Developer whitelists caller address(es) via setForwarder(addr, true)\n *     (EOA bot, multisig, or a future CRE receiver contract).\n *  3. An allowed forwarder calls updateOracle(), which enforces MIN_INTERVAL\n *     then forwards to TwapOracle.update(). TwapOracle.PERIOD remains independent.\n *\n *  A Chainlink CRE IReceiver can be deployed separately later and whitelisted\n *  here as a forwarder when CRE is ready.\n */\ncontract OracleKeeper {\n  // ─── Constants ──────────────────────────────────────────────────────────────\n\n  /// @notice Minimum wall-clock gap between successful updates.\n  uint256 public constant MIN_INTERVAL = 1 days;\n\n  // ─── State ──────────────────────────────────────────────────────────────────\n\n  /// @notice Target TWAP oracle whose update() this keeper drives.\n  ITwapOracle public immutable oracle;\n\n  /// @notice Address authorised to manage forwarder whitelist.\n  address public developer;\n\n  /// @notice Addresses authorised to call updateOracle().\n  mapping(address => bool) public allowedForwarders;\n\n  /// @notice Block timestamp of the last successful updateOracle() call.\n  /// @dev    Zero until the first successful update (first call is not gated).\n  uint256 public lastTimeStamp;\n\n  // ─── Events ─────────────────────────────────────────────────────────────────\n\n  event ForwarderUpdated(address indexed forwarder, bool allowed);\n  event OracleUpdated(uint256 timestamp);\n  event DeveloperUpdated(\n    address indexed previousDeveloper,\n    address indexed newDeveloper\n  );\n\n  // ─── Errors ─────────────────────────────────────────────────────────────────\n\n  error ZeroAddress();\n  error NotForwarder();\n  error NotDeveloper();\n  error UpdateTooSoon(uint256 elapsed, uint256 required);\n\n  // ─── Modifiers ──────────────────────────────────────────────────────────────\n\n  modifier onlyDeveloper() {\n    if (msg.sender != developer) revert NotDeveloper();\n    _;\n  }\n\n  // ─── Constructor ────────────────────────────────────────────────────────────\n\n  /**\n   * @param _oracle      Address of the deployed TwapOracle contract.\n   * @param _developer   Address authorised to manage forwarders.\n   */\n  constructor(address _oracle, address _developer) {\n    if (_oracle == address(0) || _developer == address(0)) revert ZeroAddress();\n    oracle = ITwapOracle(_oracle);\n    developer = _developer;\n  }\n\n  // ─── Update ─────────────────────────────────────────────────────────────────\n\n  /**\n   * @notice Pushes a TWAP oracle update. Only whitelisted forwarders may call.\n   * @dev    Enforces MIN_INTERVAL before calling oracle.update().\n   */\n  function updateOracle() external {\n    if (!allowedForwarders[msg.sender]) revert NotForwarder();\n\n    if (lastTimeStamp != 0) {\n      uint256 elapsed = block.timestamp - lastTimeStamp;\n      if (elapsed < MIN_INTERVAL) revert UpdateTooSoon(elapsed, MIN_INTERVAL);\n    }\n\n    oracle.update();\n    lastTimeStamp = block.timestamp;\n    emit OracleUpdated(block.timestamp);\n  }\n\n  // ─── Views ──────────────────────────────────────────────────────────────────\n\n  /**\n   * @notice True when a forwarder may successfully call updateOracle() right now.\n   * @dev    Combines the keeper MIN_INTERVAL gate with the oracle's own readiness.\n   */\n  function canUpdate() external view returns (bool) {\n    if (lastTimeStamp != 0 && block.timestamp - lastTimeStamp < MIN_INTERVAL) {\n      return false;\n    }\n    return oracle.updateReady();\n  }\n\n  // ─── Admin ──────────────────────────────────────────────────────────────────\n\n  /**\n   * @notice Adds or removes an address authorised to call updateOracle().\n   * @param  forwarder  Caller to update (EOA, bot, or future CRE receiver).\n   * @param  allowed    True to whitelist, false to revoke.\n   */\n  function setForwarder(\n    address forwarder,\n    bool allowed\n  ) external onlyDeveloper {\n    if (forwarder == address(0)) revert ZeroAddress();\n    allowedForwarders[forwarder] = allowed;\n    emit ForwarderUpdated(forwarder, allowed);\n  }\n\n  /**\n   * @notice Transfers developer role to a new address.\n   * @param  newDeveloper  Address to receive developer privileges.\n   */\n  function setDeveloper(address newDeveloper) external onlyDeveloper {\n    if (newDeveloper == address(0)) revert ZeroAddress();\n    address previous = developer;\n    developer = newDeveloper;\n    emit DeveloperUpdated(previous, newDeveloper);\n  }\n}\n"
+      }
+    }
+  }
+}

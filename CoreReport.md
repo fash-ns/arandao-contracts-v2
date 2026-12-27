@@ -19,26 +19,30 @@ Severity legend: **Critical** (funds loss / protocol break), **High** (serious c
 ```
 
 - `pastWeekBv` is **one week's** BV × 80% (`totalWeeklyBv[pastWeekNumber] * 80 / 100`).
-- `totalCommissionEarned` is a **global, cumulative** counter of all unwithdrawn commission across *all* weeks (`Finance.sol` L23, incremented in `_calculateCommissionForPeriod` L425 and only reduced on `withdrawCommission`).
+- `totalCommissionEarned` is a **global, cumulative** counter of all unwithdrawn commission across _all_ weeks (`Finance.sol` L23, incremented in `_calculateCommissionForPeriod` L425 and only reduced on `withdrawCommission`).
 
 These two quantities are unrelated in magnitude. As soon as accumulated outstanding commission exceeds a single week's 80%-of-BV (very common once the network matures, or simply on any low-volume week), the subtraction underflows and reverts on Solidity 0.8.x. Because `mintWeeklyARC()` is the gateway used by `calculateNetworkerWeeklyARC`, `calculateUserWeeklyArc`, and `calculateSellerWeeklyArc` (they call `mintWeeklyARC()` when `passedWeekNumber > arcMintWeekNumber`), **a revert here can block the entire weekly ARC distribution for everyone.**
 
 **Fix:** Clamp the subtraction and use the correct per-week figure. Either:
+
 ```solidity
 uint256 weekCommission = totalCommissionEarnedByWeek[pastWeekNumber];
 uint256 dexTransferAmount = pastWeekBv > weekCommission ? pastWeekBv - weekCommission : 0;
 ```
+
 or, if the intent really is "remaining global pool," guard it:
+
 ```solidity
 uint256 dexTransferAmount = pastWeekBv > totalCommissionEarned ? pastWeekBv - totalCommissionEarned : 0;
 ```
+
 Confirm the economic intent with the spec — using the global `totalCommissionEarned` against one week's BV looks semantically wrong regardless of the underflow.
 
 ---
 
 ## High
 
-### H-1. Reentrancy / CEI violation in `_mintWeeklyArc` (state updated *after* external call)
+### H-1. Reentrancy / CEI violation in `_mintWeeklyArc` (state updated _after_ external call)
 
 ```104:122:contracts/core/Finance.sol
     IERC20 paymentToken = IERC20(paymentTokenAddress);
@@ -60,11 +64,11 @@ Confirm the economic intent with the spec — using the global `totalCommissionE
   function mintWeeklyARC() public {
 ```
 
-The dedup guard `arcMintWeekNumber < pastWeekNumber` (`Finance.sol` L83-86) is only updated *after* the external `notifyReward` call. If `yieldPoolAddress` (set by dev via `setAddresses`) is malicious or compromised, its `notifyReward` callback can re-enter `mintWeeklyARC()` before `arcMintWeekNumber` is updated, passing the guard again and **minting ARC multiple times for the same week**. The current production `YieldPool.notifyReward` is itself `nonReentrant`, which mitigates this *today*, but Core must not rely on the callee's guard.
+The dedup guard `arcMintWeekNumber < pastWeekNumber` (`Finance.sol` L83-86) is only updated _after_ the external `notifyReward` call. If `yieldPoolAddress` (set by dev via `setAddresses`) is malicious or compromised, its `notifyReward` callback can re-enter `mintWeeklyARC()` before `arcMintWeekNumber` is updated, passing the guard again and **minting ARC multiple times for the same week**. The current production `YieldPool.notifyReward` is itself `nonReentrant`, which mitigates this _today_, but Core must not rely on the callee's guard.
 
-**Fix:** Apply Checks-Effects-Interactions — set `arcMintWeekNumber = pastWeekNumber;` and `lastWeekArcMintAmount = mintAmount;` *before* the external `notifyReward` call, and/or add `nonReentrant` to `mintWeeklyARC()`. (Note: the other ARC functions are `nonReentrant`, but they call `mintWeeklyARC()` internally, so adding `nonReentrant` to `mintWeeklyARC` directly would double-enter the guard from those paths — restructure so the public entrypoint holds the guard and an internal `_mintWeeklyArcGuarded` is shared, or simply rely on CEI ordering plus a guard only on the public path.)
+**Fix:** Apply Checks-Effects-Interactions — set `arcMintWeekNumber = pastWeekNumber;` and `lastWeekArcMintAmount = mintAmount;` _before_ the external `notifyReward` call, and/or add `nonReentrant` to `mintWeeklyARC()`. (Note: the other ARC functions are `nonReentrant`, but they call `mintWeeklyARC()` internally, so adding `nonReentrant` to `mintWeeklyARC` directly would double-enter the guard from those paths — restructure so the public entrypoint holds the guard and an internal `_mintWeeklyArcGuarded` is shared, or simply rely on CEI ordering plus a guard only on the public path.)
 
-### H-2. FastValue can overwrite the *entire* user struct in storage
+### H-2. FastValue can overwrite the _entire_ user struct in storage
 
 ```412:423:contracts/core/Core.sol
     if (user.superNodeTotalSteps > 1) {
@@ -79,12 +83,14 @@ The dedup guard `arcMintWeekNumber < pastWeekNumber` (`Finance.sol` L83-86) is o
 `users[userId]` is fully replaced by a `UserLib.User` returned from an external contract. This means `FastValue` controls **every** field of the user — `bv`, `withdrawableCommission`, `childrenBv`, `path`, `parentId`, `position`, `active`, etc. A bug or compromise in `FastValue` (whose address is dev-settable via `setAddresses`) can corrupt tree topology, zero out balances, or inflate `withdrawableCommission`. Even with a benign `FastValue`, returning a struct that does not faithfully preserve `path`/`childrenBv` would silently destroy MLM accounting.
 
 **Fix:** Do not let an external contract return a full `User`. Have `FastValue` return only the specific FV-related fields it is allowed to change (e.g. `fvEntranceMonth`, `fvEntranceShare`, `minBvForFv`) and apply them field-by-field in Core:
+
 ```solidity
 (uint256 fvMonth, uint8 fvShare, uint256 minBvForFv) = fv.checkUserAuthorityForFvEntrance(...);
 user.fvEntranceMonth = fvMonth;
 user.fvEntranceShare = fvShare;
 user.minBvForFv = minBvForFv;
 ```
+
 The same pattern should be re-examined for `registerUserFvFromPurchase` (passes a `User memory` — verify FV cannot use it to make state-changing decisions that contradict Core).
 
 ---
@@ -103,6 +109,7 @@ The same pattern should be re-examined for `registerUserFvFromPurchase` (passes 
 - `uint16(orderIds.length)` also silently truncates if length > 65535; `lastCalculatedOrder` would then be set to a truncated index `orderIds[orderIdsLen-1]`, skipping orders.
 
 **Fix:** Use `uint256 i` and iterate against `orderIds.length` directly (no `uint16` cast):
+
 ```solidity
 uint256 len = orderIds.length;
 for (uint256 i = 0; i < len; i++) { ... }
@@ -126,7 +133,7 @@ Migrated users carry a `parentId`/`position`, but `positionTaken[parentId][posit
 
 ### M-3. ARC distribution uses single mutable globals (`totalArcWeeklySteps`, `lastWeekArcMintAmount`) — cross-week race
 
-`totalArcWeeklySteps` (Core L46/505) and `lastWeekArcMintAmount` (Finance) are single storage slots overwritten each time `mintWeeklyARC` runs. `calculateNetworkerWeeklyARC` (L557-559) and `calculateUserWeeklyArc`/`calculateSellerWeeklyArc` compute each claimant's share from these *latest* globals, but claims are keyed to a specific `passedWeekNumber`. If `mintWeeklyARC` advances to a newer week before some claimants withdraw the prior week, those claimants compute shares against the **wrong week's** step total and mint amount, over- or under-paying ARC.
+`totalArcWeeklySteps` (Core L46/505) and `lastWeekArcMintAmount` (Finance) are single storage slots overwritten each time `mintWeeklyARC` runs. `calculateNetworkerWeeklyARC` (L557-559) and `calculateUserWeeklyArc`/`calculateSellerWeeklyArc` compute each claimant's share from these _latest_ globals, but claims are keyed to a specific `passedWeekNumber`. If `mintWeeklyARC` advances to a newer week before some claimants withdraw the prior week, those claimants compute shares against the **wrong week's** step total and mint amount, over- or under-paying ARC.
 
 **Fix:** Key these values per week, e.g. `mapping(uint256 => uint256) weeklyArcSteps;` and `mapping(uint256 => uint256) weeklyArcMintAmount;`, and index by the `passedWeekNumber` being claimed rather than reading a single global.
 
@@ -201,9 +208,11 @@ Path bytes are stored as `position + 1` (1–4). If `_getPathByte` ever returns 
 ## Informational / Design notes
 
 ### I-1. Systemic solvency risk (economic, not a code bug)
+
 Per order, only 80% of BV is retained in Core (20% is sent to FastValue, L193-195), yet commission accrues to potentially many ancestors along the binary tree (`_calculateCommissionForPeriod`, ~6% per matched step per qualifying ancestor). Aggregate commission across the tree can exceed retained funds, leaving `withdrawCommission` to fail on the balance check (L481-484). This is inherent to binary MLM payout structures; ensure the spec's caps (`maxSteps`, flush-outs, `bvBalance`) keep total payout ≤ inflows, and document the dependence on ARC/Dex inflows for solvency.
 
 ### I-2. Centralization
+
 - `onlyDevMode` (`SecurityGuard`) lets the deployer `mintArc` arbitrary ARC, `migrateUser`, and `setAddresses` until `revokeDevMode` is called. `devMode` starts `true`. Document and revoke promptly post-setup.
 - `onlyManager` can call `calculateOrders` for any `callerId` with any subset of `orderIds`; selectively omitting orders reduces a user's commission. Managers are trusted but this is a powerful capability worth documenting/monitoring.
 - `changeFeeReceiverAddress` and `transferOwnership` are one-shot (flag-gated); a mistaken first value is permanent. Confirm this is intended.
@@ -215,6 +224,7 @@ Per order, only 80% of BV is retained in Core (20% is sent to FastValue, L193-19
 ---
 
 ## Suggested fix priority
+
 1. **C-1** (underflow blocking ARC) and **H-1** (reentrancy/CEI) — correctness + funds.
 2. **H-2** (FV full-struct overwrite) — trust boundary.
 3. **M-1** (`uint8` loop), **M-2** (migration `positionTaken`), **M-3** (per-week ARC globals).

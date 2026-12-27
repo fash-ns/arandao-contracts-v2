@@ -2,10 +2,17 @@
 pragma solidity ^0.8.28;
 
 library MarketLib {
+  enum ProductPriceType {
+    USDT,
+    IRT
+  }
+
   struct Product {
     address sellerAddress;
     uint256 bv;
     uint256 sv;
+    uint256 dsv;
+    ProductPriceType priceType;
     bool active;
   }
 
@@ -19,6 +26,8 @@ library MarketLib {
     uint256 indexed tokenId,
     uint256 bv,
     uint256 sv,
+    uint256 dsv,
+    ProductPriceType priceType,
     uint256 quantity
   );
 
@@ -34,6 +43,12 @@ library MarketLib {
     address indexed buyer,
     uint256 indexed productId,
     uint256 quantity
+  );
+
+  event DirectSellValuePaid(
+    address indexed buyer,
+    address indexed recipient,
+    uint256 amount
   );
 
   event ProductStatusChanged(uint256 indexed productId, bool isActive);
@@ -56,12 +71,19 @@ library MarketLib {
   );
   error MarketSellerArcNotLocked(address sellerAddress);
   error MarketProductInactive(uint256 productId);
+  error ArcWithdrawDurationIsNotOver(uint256 lockTime);
+  error MarketDsvRecipientNotFound(address buyer);
+  error MarketInvalidQuantity();
+  error MarketInvalidBv();
+  error MarketInvalidIrtUsdtRatio();
+  error MarketUnsupportedPurchaseToken(uint256 expected, uint256 received);
 
   function calculatePayablePriceOfProduct(
     uint256 bv,
-    uint256 sv
+    uint256 sv,
+    uint256 dsv
   ) internal pure returns (uint256) {
-    return ((bv * 101) / 100) + sv;
+    return ((bv * 101) / 100) + sv + dsv;
   }
 
   function getSellerShare(

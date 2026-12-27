@@ -1,5 +1,5 @@
 import arcAbi from "../artifacts/contracts/arc/ARC.sol/AssetRightsCoin.json";
-import twapAbi from "../artifacts/contracts/oracle/TwapOracle.sol/TwapOracle.json";
+import twapAbi from "../artifacts/contracts/oracle/Twap.sol/Twap.json";
 import coreAbi from "../artifacts/contracts/core/Core.sol/DNMCore.json";
 import fvAbi from "../artifacts/contracts/fastValue/FastValue.sol/FastValue.json";
 import yieldPoolAbi from "../artifacts/contracts/yieldPool/YieldPool.sol/YieldPool.json";
@@ -21,7 +21,7 @@ const contractData: Record<string, { address: string; abi: InterfaceAbi }> = {
     abi: arcAbi.abi,
   },
   twap: {
-    address: "0xD79Ff8D88B6150A86c8395D9a65dB795266d7521",
+    address: "0x1eCb2B1b35b469e691B56C634F9166Fd772D5CAB",
     abi: twapAbi.abi,
   },
   core: {
@@ -29,7 +29,8 @@ const contractData: Record<string, { address: string; abi: InterfaceAbi }> = {
     abi: coreAbi.abi,
   },
   fastValue: {
-    address: "0x86AAF6353009C07d8a8aa8B20FCAe5E17F6491fE",
+    address: "0xaADE601973d9b1C4CB947bDCB5df160170c7FCD6",
+    // address: "0x86AAF6353009C07d8a8aa8B20FCAe5E17F6491fE",
     abi: fvAbi.abi,
   },
   yieldPool: {

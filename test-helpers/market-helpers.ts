@@ -5,10 +5,11 @@ import type {
 import {
   AranDAOStableCoin,
   AssetRightsCoin,
-  DMarket,
+  DMarketV2,
   DNMCore,
   DNMMintedProduct,
 } from "../types/ethers-contracts/index.js";
+import { zeroAddress } from "viem";
 
 export function createMarketTestHelpers(
   ethers: HardhatEthers,
@@ -49,11 +50,18 @@ export function createMarketTestHelpers(
     const marketToken = await ethers.deployContract("DNMMintedProduct");
     const marketTokenAddress = await marketToken.getAddress();
 
-    const market = await ethers.deployContract("DMarket", [
+    const irtPriceFeed = await ethers.deployContract("TomanPriceOracle", [
+      signers[0].address,
+      signers[1].address,
+    ]);
+    const irtPriceFeedAddress = await irtPriceFeed.getAddress();
+
+    const market = await ethers.deployContract("DMarketV2", [
       marketTokenAddress, // _marketTokenAddress
       usdtAddress, // _purchaseTokenAddress
       arcAddress, // _arcAddress
       coreAddress, // _coreAddress
+      irtPriceFeedAddress, // _irtUsdtpriceFeedAddress
     ]);
     const marketAddress = await market.getAddress();
 
@@ -74,6 +82,8 @@ export function createMarketTestHelpers(
       marketTokenAddress,
       market,
       marketAddress,
+      irtPriceFeed,
+      irtPriceFeedAddress,
     };
   };
 
@@ -157,12 +167,14 @@ export function createMarketTestHelpers(
     receiptant: string,
   ) => {
     const coreAddr = await coreContract.getAddress();
-    await arcContract.setMintOperator(coreAddr);
+    const mintOperaot = await arcContract.mintOperator();
+    if (mintOperaot === zeroAddress)
+      await arcContract.setMintOperator(coreAddr);
     await coreContract.mintArc([receiptant], [amount]);
   };
 
   const mockCreateProduct = async (
-    market: DMarket,
+    market: DMarketV2,
     marketToken: DNMMintedProduct,
     seller: HardhatEthersSigner,
   ) => {
@@ -171,12 +183,26 @@ export function createMarketTestHelpers(
 
     await market
       .connect(seller)
-      .createProduct(100 * 1e6, 50 * 1e6, 10, "sampleIpfsCid");
+      .createProduct(100 * 1e6, 50 * 1e6, 0, 0, 10, "sampleIpfsCid");
+  };
+
+  const mockCreateProductWithPrice = async (
+    market: DMarketV2,
+    seller: HardhatEthersSigner,
+    bv: bigint,
+    sv: bigint,
+    dsv: bigint,
+    priceType: number = 0, // 0 = USDT, 1 = IRT
+  ) => {
+    await market
+      .connect(seller)
+      .createProduct(bv, sv, dsv, priceType, 10, "sampleIpfsCid");
   };
   return {
     deployContracts,
     migrateUserDataMock,
     mintArcForSigner,
     mockCreateProduct,
+    mockCreateProductWithPrice,
   };
 }

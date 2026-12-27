@@ -9,7 +9,11 @@ const signers = await ethers.getSigners();
 const owner = signers[0];
 
 const fundraiseCollection = getContractData("fundraiseCollection");
-const collectionContract = new BaseContract(fundraiseCollection.address, fundraiseCollection.abi, owner) as NftFundRaiseCollection;
+const collectionContract = new BaseContract(
+  fundraiseCollection.address,
+  fundraiseCollection.abi,
+  owner,
+) as NftFundRaiseCollection;
 
 const address = "0x76b34b7d6Bd27234AD23C434d7F5ABc83B32CA4D";
 const tokenid = 62;

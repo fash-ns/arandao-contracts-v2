@@ -114,6 +114,9 @@ describe("FastValue", () => {
   it("Not registered user cannot withdraw fastValue", async () => {
     const { fv, core } = contracts;
 
-    await expect(fv.withdrawFastValueShare(12)).to.be.revertedWithCustomError(fv, 'UserNotFound');
-  })
+    await expect(fv.withdrawFastValueShare(12)).to.be.revertedWithCustomError(
+      fv,
+      "UserNotFound",
+    );
+  });
 });

@@ -78,7 +78,8 @@ const config: HardhatUserConfig = {
       chainType: "l1",
       chainId: 31337,
       url: "http://127.0.0.1:8545",
-      accounts: [configVariable("ETHEREUM_PRIVATE_KEY"),
+      accounts: [
+        configVariable("ETHEREUM_PRIVATE_KEY"),
         "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
       ],
     },
@@ -97,14 +98,14 @@ const config: HardhatUserConfig = {
         "0x92db14e403b83dfe3df233f83dfa3a0d7096f21ca9b0d6d6b8d88b2b4ec1564e",
         "0x4bbbf85ce3377467afe5d46f804f221813b2bb87f24d81f60f1fcdbf7cbf4356",
         "0xdbda1821b80551c9d65939329250298aa3472ba22feea921c0cf5d620ea67b97",
-        "0x2a871d0798f97d79848a013d4936a73bf4cc922c825d33c1cf7073dff6d409c6"
+        "0x2a871d0798f97d79848a013d4936a73bf4cc922c825d33c1cf7073dff6d409c6",
       ],
     },
     sepolia: {
       type: "http",
       chainType: "l1",
-      url: configVariable("SEPOLIA_RPC_URL"),
-      accounts: [configVariable("SEPOLIA_PRIVATE_KEY")],
+      url: configVariable("ETHEREUM_SEPOLIA_RPC_URL"),
+      accounts: [configVariable("ETHEREUM_SEPOLIA_PRIVATE_KEY")],
     },
     ethereum: {
       type: "http",
